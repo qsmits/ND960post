@@ -75,7 +75,7 @@ function addPipelineOpts(cmd: Command): Command {
     .option('--datum <spec>', 'datum: origin | bottom-left | bottom-right | top-left | top-right | center | hole:<id> | x,y', 'origin')
     .option('--group', 'order holes in diameter groups (fewer drill changes)')
     .option('--incremental', 'emit incremental (chain) dimensions instead of absolute')
-    .option('--start-number <n>', 'first ND960 program number', '1');
+    .option('--start-number <n>', 'first ND960 program number (match the DRO\'s read-in number)', '0');
 }
 
 program.command('parse')
@@ -188,18 +188,14 @@ addPipelineOpts(program.command('write')
   .option('--yes', 'skip the safety confirmation'))
   .action(async (dxf: string, o: CliOpts & { port: string; baud: string; programIndex: string; yes?: boolean }) => {
     const doc = loadDxf(dxf);
-    // Upload targets the DRO's single program store — read-in expects the program
-    // number to match the DRO's active program (0). A mismatch gives FORMAATFOUT.
-    const wopts = planOptions(o);
-    wopts.build = { ...wopts.build, startNumber: 0 };
-    const p = plan(doc, wopts);
+    const p = plan(doc, planOptions(o));
     const idx = Number(o.programIndex) - 1;
     const prog = p.programs[idx];
     if (!prog) { console.error(`no program at index ${o.programIndex} (have ${p.programs.length})`); process.exitCode = 1; return; }
     if (!o.yes) {
       console.error(`About to upload program ${prog.number} (${prog.lines.length} lines) to the DRO on ${o.port}.`);
-      console.error('On the DRO: set the import protocol to EXT, then arm read-in (INGAVE AKTIEF).');
-      console.error('This OVERWRITES the DRO program. Re-run with --yes; the tool waits for the DRO\'s XON.');
+      console.error(`On the DRO: set the import protocol to EXT, then arm read-in for program NUMBER ${prog.number} (INGAVE AKTIEF) — it MUST match, or you'll get FORMAATFOUT.`);
+      console.error('This OVERWRITES that program. Re-run with --yes; the tool waits for the DRO\'s XON.');
       return;
     }
     const s = await openSerial(o.port, { baudRate: Number(o.baud) });

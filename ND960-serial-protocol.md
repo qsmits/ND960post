@@ -110,9 +110,11 @@ No blockwise framing, no BCC, no per-block ACK.
 **Confirmed end-to-end by the tool itself** (`nd960post write`, serialport driver): uploaded a
 3-hole drilling program generated from a DXF; the DRO committed all 6 lines. Two gotchas learned:
 
-- **Program number must be 0.** The `BEGIN/END PGM <n>` number must match the DRO's active
-  program (its single store = 0). Program 1 → instant `FORMAATFOUT`. The tool forces upload
-  program number to 0.
+- **Program number must MATCH on both ends.** The `BEGIN/END PGM <n>` number the PC sends must
+  equal the program number you select when arming read-in on the DRO (the DRO's "PGM NUMMER"
+  prompt, default 0). Any number is fine — they just have to match; a mismatch → instant
+  `FORMAATFOUT`. The tool defaults uploads to program 0 (the DRO's default); use `--start-number`
+  to pick another and arm the DRO with the same one.
 - **A `FORMAATFOUT` wedges the DRO's serial interface** — it stops sending XON on re-arm until a
   **power cycle**. So after any failed upload, power-cycle the DRO before retrying.
 - **Timing:** send `ETX SUB` ~1.5 s after the last line (an immediate terminator → `FORMAATFOUT`);
