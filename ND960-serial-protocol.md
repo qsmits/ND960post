@@ -80,7 +80,75 @@ Observations (some INFERRED, to confirm by capturing more variants):
   `100 END`; unused lines serialize as `STOP`. When we generate a program we likely emit
   BEGIN + our lines + STOP padding + END — confirm whether the DRO auto-pads a short upload.
 
-## Write path (program INTO the DRO) — DEMONSTRATED, handshake to finalize
+## WRITE PATH — UNRESOLVED after exhaustive attempts (2026-07-13). Read + generate ship.
+
+Final status after a very large number of hardware attempts (Wine+TNCserver capture + our own
+uploaders in every framing/pacing variation). **No approach commits a program to the DRO.**
+
+Confirmed facts:
+- DRO read-in handshake: armed (`INGAVE AKTIEF`) → DRO sends request `SOH "Z<n>E" ETB BCC`
+  (E=input; A=output; middle=program number). It expects an immediate response.
+- Best result (uploader = lines-as-blocks, NO `Z<n>A` header, SOH first line + STX rest, ETB+BCC,
+  ACK-gated): the DRO cleanly **ACKs `0 BEGIN PGM n MM` + both data lines** (`X+12.345`,
+  `Y+67.890`), then **NAKs the 4th block and aborts** (drops to position display) — regardless of
+  whether block 4 is `STOP` or `END`. A hard, consistent ~3-block wall.
+- The `Z<n>A` header, if sent, is stored as a literal program STEP (garbage) — do NOT send it.
+- Plain-text body (no per-line framing): ignored between blocks, or `FORMAATFOUT` with a terminator.
+- `ETX SUB` does act as an end-of-transmission trigger (the DRO evaluates/commits on it), but a
+  partial/aborted transfer commits garbage (first block as STEP 1).
+- KEY (user's insight): **TNCserver just streamed the raw `.H` file text** (what we staged), no
+  special framing — the proxy confirmed it — and it **also failed to commit**. So the vendor tool
+  is NOT a working reference; we effectively already tested its behaviour.
+
+Conclusion: the ND960 read-in is quirky/fragile and cannot be cracked by black-box trial from a
+PC — even Heidenhain's TNCserver didn't complete a load in these tests. To finish someday, get a
+**logic-analyzer capture of a genuinely-working load** (from an FE 401 floppy unit, or an older
+TNCremoNT build that properly drives the ND960's "Data I/O"), and copy that byte+timing exactly.
+Meanwhile the tool ships with READ + program-generation + drilling sheet (all solid); native
+upload is a documented known limitation. Wine harness + capture proxy remain in the scratchpad.
+
+## (historical) WRITE PATH — earlier partial capture notes below
+
+Setup: Heidenhain TNCserver (protocol "Data I/O", device auto-detected "ND 960") runs under Wine;
+Wine COM1 → a PTY held by a MITM proxy that relays to the real DRO port and logs both directions.
+
+Confirmed headers: the DRO (armed for read-in, `INGAVE AKTIEF`) sends request `SOH "Z<n>E" ETB BCC`
+(**E = input**); the DRO's own program dump starts `SOH "Z<n>A" ETB BCC` (**A = output**);
+middle char = program number.
+
+⚠️ CAUTION — NOT yet a confirmed working upload. TNCserver transmitted the following **plain
+CRLF Klartext** to the DRO, but the **DRO did NOT commit it** (stayed on `INGAVE AKTIEF`, no
+values stored). So either TNCserver wasn't properly in SEND mode (its "File to send" was empty
+and it showed "Receiving data… Stopped"), or a terminator/handshake is missing, or plain text is
+insufficient. Do NOT treat the plain-text form below as the answer until a transfer the DRO
+actually commits is captured.
+
+```
+0 BEGIN PGM <n> MM\r\n
+1  X+12.345 R0\r\n
+2  Y+67.890 R0\r\n
+3 END PGM <n> MM\r\n
+```
+
+Handshake: the DRO (armed for read-in, `INGAVE AKTIEF`) initiates by sending its block-framed
+request `SOH "Z<n>E" ETB <BCC>` (trailing **E = input/receive**, vs **A = output/send** on the
+DRO's own program dumps; middle char = program number). The server (PC) then just streams the
+plain-text program. That's the whole protocol.
+
+Why our earlier uploads failed: we sent the OUTPUT blockwise framing (`SOH Z1A ...` + STX blocks
++ BCC), so the DRO stored the literal `Z1A` as a program step and choked on the control chars /
+checksums. The correct uploader sends **only** the CRLF Klartext lines our tool already generates
+(`programLineStrings`), raw. **The ND960 has a single program store** — the number is just a
+label in the BEGIN/END lines, not a slot; a read-in replaces the stored program.
+
+### Next: capture a CONFIRMED successful upload
+The above plain-text send did NOT commit on the DRO — do not rewrite the uploader on it yet.
+Get TNCserver into a proper SEND (select "File to send", DRO armed for read-in, click Send) and
+verify the DRO leaves `INGAVE AKTIEF` and shows the values; capture THAT exchange (including any
+terminator/handshake around the body). Only then rewrite `sendProgram`. The blockwise codec
+(`blockwise.ts`) stays for the READ path regardless (read IS blockwise, confirmed).
+
+## Write path (program INTO the DRO) — superseded by the section above
 
 Arm the DRO to receive: `PGM` → `MOD` → program **input/read-in** (`PGM ING. FE`) → program
 number → `ENT` → "reading active". Then the PC sends the identical block framing; the **DRO

@@ -10,11 +10,15 @@ reach each hole. The tool **emits and transfers**; it never moves the machine.
 
 > **Status:** early. The **read** path (pulling a program off the DRO) and the
 > **program format** are fully reverse-engineered and verified against a real
-> 3-axis ND960. The **write/upload** path is **experimental** — the FE blockwise
-> handshake is understood and ACK-gating is confirmed, but one detail of the
-> DRO's *input* framing is still being pinned down (see
-> [`ND960-serial-protocol.md`](ND960-serial-protocol.md)). Always verify an upload
-> by reading the program back. Use on hardware at your own risk.
+> 3-axis ND960. The **write/upload** path is a **known limitation, not currently
+> working**: the DRO's read-in handshake is understood (it requests `SOH Z<n>E`),
+> and a lines-as-blocks reply gets `BEGIN` + data lines ACKed, but the transfer
+> reliably aborts a few blocks in and never commits — and Heidenhain's own
+> TNCserver didn't complete a load either. Cracking it needs a logic-analyzer
+> capture of a genuinely-working transfer (FE 401 floppy unit / older TNCremoNT).
+> See [`ND960-serial-protocol.md`](ND960-serial-protocol.md) for the full findings.
+> Use the tool for DXF → program files + drilling sheet + reading programs off the
+> DRO; key programs in by hand for now.
 
 A sibling of [agie-processor](../agie-processor); it reuses that project's DXF
 parser and conventions but targets manual-mill drilling rather than wire EDM.
