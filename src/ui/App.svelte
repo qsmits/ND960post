@@ -67,8 +67,8 @@
   }
 
   async function upload() {
-    if (!conn || !app.plan) return;
-    const prog = app.plan.programs[0];
+    if (!conn) return;
+    const prog = app.activePrograms[0];
     if (!prog) return;
     busy = true;
     logLine(`On the DRO: set import to EXT and arm read-in for program NUMBER ${prog.number} (must match), then this waits for XON.`);
@@ -99,6 +99,11 @@
   <div class="sidebar">
     <h1>ND960post</h1>
 
+    <div class="row" style="margin-bottom:8px">
+      <button class:primary={app.mode === 'drill'} onclick={() => (app.mode = 'drill')}>Drill</button>
+      <button class:primary={app.mode === 'mill'} onclick={() => (app.mode = 'mill')}>Mill</button>
+    </div>
+
     <input class="file-btn" type="file" accept=".dxf" onchange={onFileChange} />
     {#if app.filename}
       <p class="hint">Loaded: {app.filename}</p>
@@ -107,23 +112,25 @@
       <p class="err">{app.error}</p>
     {/if}
 
-    <h2>Detection</h2>
-    <label for="layers">Layers (comma-separated, blank = all)</label>
-    <input id="layers" type="text" bind:value={app.layers} placeholder="e.g. HOLES,DRILL" />
-    <div class="row">
-      <div>
-        <label for="minDia">Min &Oslash; (mm)</label>
-        <input id="minDia" type="text" bind:value={app.minDia} />
+    {#if app.mode === 'drill'}
+      <h2>Detection</h2>
+      <label for="layers">Layers (comma-separated, blank = all)</label>
+      <input id="layers" type="text" bind:value={app.layers} placeholder="e.g. HOLES,DRILL" />
+      <div class="row">
+        <div>
+          <label for="minDia">Min &Oslash; (mm)</label>
+          <input id="minDia" type="text" bind:value={app.minDia} />
+        </div>
+        <div>
+          <label for="maxDia">Max &Oslash; (mm)</label>
+          <input id="maxDia" type="text" bind:value={app.maxDia} />
+        </div>
       </div>
-      <div>
-        <label for="maxDia">Max &Oslash; (mm)</label>
-        <input id="maxDia" type="text" bind:value={app.maxDia} />
+      <div class="row">
+        <input id="includePoints" type="checkbox" bind:checked={app.includePoints} />
+        <label for="includePoints" style="margin:0">Include POINT markers</label>
       </div>
-    </div>
-    <div class="row">
-      <input id="includePoints" type="checkbox" bind:checked={app.includePoints} />
-      <label for="includePoints" style="margin:0">Include POINT markers</label>
-    </div>
+    {/if}
 
     <h2>Datum</h2>
     <label for="datumKind">Reference</label>
@@ -160,11 +167,56 @@
       </p>
     {/if}
 
-    <h2>Ordering</h2>
-    <div class="row">
-      <input id="groupByDiameter" type="checkbox" bind:checked={app.groupByDiameter} />
-      <label for="groupByDiameter" style="margin:0">Group by diameter</label>
-    </div>
+    {#if app.mode === 'mill'}
+      <h2>Milling</h2>
+      <label for="millSide">Cutter side</label>
+      <select id="millSide" value={app.millSide} onchange={(e) => app.setMillSide(e.currentTarget.value as any)}>
+        <option value="inside">Inside (pocket)</option>
+        <option value="outside">Outside (boss)</option>
+        <option value="on-line">On the line (R0)</option>
+      </select>
+      <label for="millDir">Direction</label>
+      <select id="millDir" value={app.millDirection} onchange={(e) => app.setMillDirection(e.currentTarget.value as any)}>
+        <option value="forward">Forward</option>
+        <option value="reverse">Reverse</option>
+      </select>
+      <p class="hint">Click a contour in the viewer to pre-fill the rows.
+        {#if app.selectedContourId}(selected: {app.selectedContourId}){/if}</p>
+      {#each app.millWarnings as w}<p class="warn">{w}</p>{/each}
+      <p class="hint">Set tool radius on the DRO. Verify R+/- with a test cut.</p>
+
+      <table class="mill">
+        <thead><tr><th>Axis</th><th>Value</th><th>Inc</th><th>Comp</th><th></th></tr></thead>
+        <tbody>
+          {#each app.millLines as line, i (i)}
+            <tr>
+              <td><select bind:value={line.axis}><option>X</option><option>Y</option><option>Z</option></select></td>
+              <td><input type="number" step="0.001" bind:value={line.value} /></td>
+              <td style="text-align:center"><input type="checkbox" bind:checked={line.incremental} /></td>
+              <td>
+                <select value={line.comp ?? 'R0'} onchange={(e) => (line.comp = e.currentTarget.value as any)}>
+                  <option value="R0">R0</option><option value="R+">R+</option><option value="R-">R-</option>
+                </select>
+              </td>
+              <td class="rowbtns">
+                <button onclick={() => app.moveMillLine(i, -1)} title="up">↑</button>
+                <button onclick={() => app.moveMillLine(i, 1)} title="down">↓</button>
+                <button onclick={() => app.deleteMillLine(i)} title="delete">✕</button>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      <button onclick={() => app.addMillLine()}>+ Add row</button>
+    {/if}
+
+    {#if app.mode === 'drill'}
+      <h2>Ordering</h2>
+      <div class="row">
+        <input id="groupByDiameter" type="checkbox" bind:checked={app.groupByDiameter} />
+        <label for="groupByDiameter" style="margin:0">Group by diameter</label>
+      </div>
+    {/if}
 
     <h2>Program</h2>
     <label for="programNumber">Program number</label>
@@ -184,10 +236,10 @@
 
     <h2>Export</h2>
     <div class="row">
-      <button disabled={!app.plan} onclick={() => download(`${baseName}-pgm.h`, app.programsText)}>
+      <button disabled={app.mode === 'mill' ? app.millLines.length === 0 : !app.plan} onclick={() => download(`${baseName}-pgm.h`, app.activeProgramsText)}>
         Download program (.h)
       </button>
-      <button disabled={!app.plan} onclick={() => download(`${baseName}-sheet.md`, app.sheet)}>
+      <button disabled={app.mode === 'mill' ? app.millLines.length === 0 : !app.plan} onclick={() => download(`${baseName}-sheet.md`, app.activeSheet)}>
         Download sheet (.md)
       </button>
     </div>
@@ -199,7 +251,7 @@
       <button onclick={connect} disabled={busy}>Connect DRO</button>
     {:else}
       <div class="row">
-        <button class="primary" onclick={upload} disabled={busy || !app.plan}>Upload (EXT)</button>
+        <button class="primary" onclick={upload} disabled={busy || (app.mode === 'mill' ? app.millLines.length === 0 : !app.plan)}>Upload (EXT)</button>
         <button onclick={readFromDro} disabled={busy}>Read (FE)</button>
       </div>
       <button onclick={disconnect} disabled={busy}>Disconnect</button>
@@ -209,14 +261,31 @@
     {/if}
   </div>
 
-  <Viewer holes={app.plan?.holes ?? []} onPickHole={(id) => app.pickDatumHole(id)} />
+  <Viewer
+    holes={app.mode === 'drill' ? (app.plan?.holes ?? []) : []}
+    onPickHole={app.mode === 'drill' ? (id) => app.pickDatumHole(id) : undefined}
+    entities={app.viewEntities}
+    contours={app.mode === 'mill' ? app.viewContours : []}
+    selectedContourId={app.selectedContourId}
+    onPickContour={app.mode === 'mill' ? (id) => app.pickContour(id) : undefined}
+  />
 
   <div class="output">
-    <pre class="program">{app.plan ? app.programsText : 'Load a DXF file to generate a program.'}</pre>
+    <pre class="program">{(app.mode === 'mill' ? app.millLines.length > 0 : !!app.plan) ? app.activeProgramsText : 'Load a DXF file to generate a program.'}</pre>
     <div class="summary">
-      {#if !app.plan}
+      {#if !(app.mode === 'mill' ? app.millLines.length > 0 : !!app.plan)}
         <p class="hint">No DXF loaded yet.</p>
-      {:else}
+      {:else if app.mode === 'mill'}
+        <table>
+          <tbody>
+            <tr><td>File</td><td>{app.filename}</td></tr>
+            <tr><td>Datum</td><td>{app.datumDesc}</td></tr>
+            <tr><td>Moves</td><td>{app.millLines.length}</td></tr>
+            <tr><td>Side</td><td>{app.millSide}</td></tr>
+            <tr><td>Programs</td><td>{app.millPrograms.length}</td></tr>
+          </tbody>
+        </table>
+      {:else if app.plan}
         <table>
           <tbody>
             <tr><td>File</td><td>{app.filename}</td></tr>

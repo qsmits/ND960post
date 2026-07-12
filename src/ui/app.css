@@ -45,3 +45,10 @@ pre.program { grid-column: 1; margin: 0; padding: 10px; overflow: auto; font-fam
 .summary td:last-child { text-align: right; color: var(--muted); }
 
 .log { font-family: "SF Mono", Menlo, monospace; font-size: 11px; color: var(--muted); max-height: 90px; overflow: auto; white-space: pre-wrap; }
+
+table.mill { width: 100%; border-collapse: collapse; margin: 6px 0; font-size: 11px; }
+table.mill th { color: var(--muted); font-weight: normal; text-align: left; padding: 2px; }
+table.mill td { padding: 1px; }
+table.mill input, table.mill select { width: 100%; padding: 2px 3px; }
+table.mill td.rowbtns { white-space: nowrap; width: 1%; }
+table.mill td.rowbtns button { padding: 2px 4px; }
