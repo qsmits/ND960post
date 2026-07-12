@@ -117,8 +117,8 @@ No blockwise framing, no BCC, no per-block ACK.
   to pick another and arm the DRO with the same one.
 - **A `FORMAATFOUT` wedges the DRO's serial interface** — it stops sending XON on re-arm until a
   **power cycle**. So after any failed upload, power-cycle the DRO before retrying.
-- **Timing:** send `ETX SUB` ~1.5 s after the last line (an immediate terminator → `FORMAATFOUT`);
-  the DRO needs a moment to finish ingesting. The tool waits `termDelayMs` (default 1500).
+- **Timing:** no delay needed before `ETX SUB` — an immediate terminator commits fine (verified).
+  (An earlier `FORMAATFOUT` blamed on timing was actually the program-number mismatch.)
 
 Working scripts: `send_ext_xon.py` + `send_endmarker.py` (scratchpad). Tool: `src/serial/
 transfer.ts sendProgram`. READ path stays blockwise/FE (unchanged, confirmed).
