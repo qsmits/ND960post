@@ -1,6 +1,6 @@
 import type { Program } from '../core/program.js';
-import type { EmitOptions } from '../core/emit.js';
-import { CTRL, bcc, programFrames, type DecodedDump } from './blockwise.js';
+import { programLineStrings } from '../core/emit.js';
+import { CTRL, bcc, type DecodedDump } from './blockwise.js';
 import { decodeDump } from './blockwise.js';
 
 /** Byte-level serial transport, injected so the protocol logic is testable
@@ -12,106 +12,116 @@ export interface SerialIO {
 
 export type TransferEvent = { at: number; kind: string; detail?: string };
 
-export type SendOptions = EmitOptions & {
-  ackTimeoutMs?: number;   // per-block wait for ACK/NAK (default 4000)
-  retries?: number;        // resend attempts per block on NAK/timeout (default 3)
+// ---------------------------------------------------------------------------
+// WRITE (program INTO the DRO) — EXT mode, plain text + XON/XOFF + ETX SUB.
+//
+// Verified on hardware. The DRO's import protocol must be set to EXT (not FE).
+// FE is the blockwise protocol (SOH/STX/ETB/BCC) whose per-block handshake
+// overruns the DRO's small buffer; EXT is "standard data format" = plain ASCII
+// Klartext with XON/XOFF software flow control. Sequence:
+//   1. DRO armed for read-in sends XON (0x11) = "ready, send data".
+//   2. We stream the full 99-line program table as plain CRLF lines, pausing on
+//      XOFF (0x13) and resuming on XON.
+//   3. We send ETX SUB (0x03 0x1A); the DRO commits and leaves read-in.
+// ---------------------------------------------------------------------------
+
+export type SendOptions = {
+  /** Max time to wait for the DRO's initial XON (default 40000 ms). */
+  xonTimeoutMs?: number;
+  /** Optional per-line pacing in ms (default 0 — the DRO keeps up at 9600). */
+  lineGapMs?: number;
+  /** Max time to stay paused on an XOFF before giving up (default 15000 ms). */
+  maxPauseMs?: number;
   onEvent?: (e: TransferEvent) => void;
 };
 
 export type SendResult = {
   ok: boolean;
-  blocksSent: number;
+  bytesSent: number;
+  xonSeen: boolean;
   events: TransferEvent[];
   error?: string;
 };
 
-/** Bytes that indicate the DRO is NOT armed for read-in (it answered our STX as
- *  a Ctrl-B measured-value request): 'X' 'Y' 'Z' '=' '?'. */
-const POSITION_TEXT = new Set([0x58, 0x59, 0x5a, 0x3d, 0x3f]);
+function asciiBytes(s: string): Uint8Array {
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0x7f;
+  return out;
+}
 
 /**
- * Upload a program to the ND960 over FE blockwise, ACK-gated: send a block, wait
- * for the DRO's ACK (0x06) before the next; resend on NAK (0x15); honour
- * XON/XOFF. The DRO must already be armed for read-in (INGAVE AKTIEF).
- *
- * NOTE: write is EXPERIMENTAL — verified through header+BEGIN+2 lines on
- * hardware, with a known open question (padding/header on input). Always verify
- * by reading the program back. See ND960-serial-protocol.md.
+ * Upload a program to the ND960 over EXT (plain text + XON/XOFF). The DRO must
+ * have its import protocol set to EXT and be armed for read-in (INGAVE AKTIEF).
+ * The full 99-line table is streamed as plain CRLF Klartext, honouring XON/XOFF,
+ * then closed with ETX SUB so the DRO commits.
  */
 export async function sendProgram(io: SerialIO, program: Program, opts: SendOptions = {}): Promise<SendResult> {
-  const ackTimeout = opts.ackTimeoutMs ?? 4000;
-  const retries = opts.retries ?? 3;
+  const xonTimeout = opts.xonTimeoutMs ?? 40000;
+  const maxPause = opts.maxPauseMs ?? 15000;
   const events: TransferEvent[] = [];
-  let n = 0;
+  let bytesSent = 0;
   const log = (kind: string, detail?: string) => {
-    const e = { at: n, kind, detail };
+    const e = { at: bytesSent, kind, detail };
     events.push(e);
     opts.onEvent?.(e);
   };
 
-  const { header, lines, end } = programFrames(program, opts);
-  const frames = [header, ...lines];
-
-  for (let i = 0; i < frames.length; i++) {
-    n = i;
-    let acked = false;
-    for (let attempt = 0; attempt <= retries; attempt++) {
-      await io.write(frames[i]!);
-      log('sent', attempt ? `block ${i} (retry ${attempt})` : `block ${i}`);
-      const verdict = await waitAck(io, ackTimeout);
-      log('reply', `${verdict} @ block ${i}`);
-      if (verdict === 'ACK') { acked = true; break; }
-      if (verdict === 'WRONGMODE') {
-        return { ok: false, blocksSent: i, events, error: 'DRO not armed for read-in (answered with measured-value text)' };
-      }
-      if (verdict === 'TIMEOUT' && i === 0) {
-        return { ok: false, blocksSent: 0, events, error: 'no ACK for header block — DRO not armed or wrong handshake' };
-      }
-      // NAK or (TIMEOUT on later block): loop and resend
-    }
-    if (!acked) {
-      return { ok: false, blocksSent: i, events, error: `no ACK at block ${i} after ${retries} retries` };
-    }
-  }
-
-  await io.write(end);
-  log('sent', 'ETX SUB (end)');
-  return { ok: true, blocksSent: frames.length, events };
-}
-
-type AckVerdict = 'ACK' | 'NAK' | 'TIMEOUT' | 'WRONGMODE';
-
-async function waitAck(io: SerialIO, timeoutMs: number): Promise<AckVerdict> {
-  const deadline = Date.now() + timeoutMs;
-  let posHits = 0;
+  // 1. Wait for the DRO's initial XON (sent when it enters read-in).
+  const deadline = Date.now() + xonTimeout;
+  let xonSeen = false;
   while (Date.now() < deadline) {
-    const b = await io.readByte(Math.max(1, deadline - Date.now()));
+    const b = await io.readByte(Math.max(1, Math.min(1000, deadline - Date.now())));
     if (b == null) continue;
-    if (b === CTRL.ACK) return 'ACK';
-    if (b === CTRL.NAK) return 'NAK';
-    if (b === CTRL.XOFF) {
-      // pause: read until XON (or an ACK/NAK arrives anyway)
-      const pauseDeadline = Date.now() + 12000;
-      while (Date.now() < pauseDeadline) {
-        const c = await io.readByte(200);
-        if (c == null) continue;
-        if (c === CTRL.XON) break;
-        if (c === CTRL.ACK) return 'ACK';
-        if (c === CTRL.NAK) return 'NAK';
-      }
-      continue;
-    }
-    if (POSITION_TEXT.has(b)) {
-      posHits++;
-      if (posHits >= 2) return 'WRONGMODE';
-    }
+    log('rx', `0x${b.toString(16)}`);
+    if (b === CTRL.XON) { xonSeen = true; break; }
   }
-  return 'TIMEOUT';
+  if (!xonSeen) {
+    return { ok: false, bytesSent: 0, xonSeen: false, events, error: 'no XON from DRO — is its import protocol set to EXT and armed for read-in?' };
+  }
+  log('xon', 'ready — streaming');
+
+  // Poll for flow-control bytes without blocking long.
+  let paused = false;
+  const pollFlow = async () => {
+    let b: number | null;
+    while ((b = await io.readByte(1)) != null) {
+      if (b === CTRL.XOFF) { paused = true; log('flow', 'XOFF'); }
+      else if (b === CTRL.XON) { paused = false; log('flow', 'XON'); }
+    }
+  };
+
+  // 2. Stream the full table as plain CRLF lines.
+  const lines = programLineStrings(program, { pad: true });
+  for (const line of lines) {
+    await pollFlow();
+    if (paused) {
+      const pauseDeadline = Date.now() + maxPause;
+      while (paused && Date.now() < pauseDeadline) {
+        const b = await io.readByte(100);
+        if (b === CTRL.XON) { paused = false; log('flow', 'XON'); }
+        else if (b === CTRL.XOFF) { paused = true; }
+      }
+    }
+    const bytes = asciiBytes(line + '\r\n');
+    await io.write(bytes);
+    bytesSent += bytes.length;
+    if (opts.lineGapMs) await new Promise((r) => setTimeout(r, opts.lineGapMs));
+  }
+
+  // 3. End marker → commit.
+  await io.write(Uint8Array.from([CTRL.ETX, CTRL.SUB]));
+  bytesSent += 2;
+  log('end', 'ETX SUB');
+  return { ok: true, bytesSent, xonSeen: true, events };
 }
+
+// ---------------------------------------------------------------------------
+// READ (program OUT of the DRO) — FE blockwise (unchanged, confirmed).
+// ---------------------------------------------------------------------------
 
 export type ReceiveOptions = {
-  firstByteTimeoutMs?: number; // wait for the transfer to start (default 120000)
-  idleTimeoutMs?: number;      // give up after this much silence mid-transfer (default 15000)
+  firstByteTimeoutMs?: number;
+  idleTimeoutMs?: number;
   onEvent?: (e: TransferEvent) => void;
 };
 
@@ -123,9 +133,9 @@ export type ReceiveResult = DecodedDump & {
 };
 
 /**
- * Receive a program the DRO is outputting (FE blockwise): read each block,
- * verify its BCC, ACK it (NAK on bad BCC) so the DRO continues, until the
- * ETX/SUB (or EOT) end marker. This direction is proven on hardware.
+ * Receive a program the DRO outputs (FE blockwise): read each block, verify its
+ * BCC, ACK it (NAK on bad BCC) so the DRO continues, until the ETX/SUB (or EOT)
+ * end marker.
  */
 export async function receiveProgram(io: SerialIO, opts: ReceiveOptions = {}): Promise<ReceiveResult> {
   const firstTimeout = opts.firstByteTimeoutMs ?? 120000;
@@ -162,7 +172,6 @@ export async function receiveProgram(io: SerialIO, opts: ReceiveOptions = {}): P
       await io.write(Uint8Array.from([ok ? CTRL.ACK : CTRL.NAK]));
     } else if (b === CTRL.ETX || b === CTRL.EOT) {
       log('end', `0x${b.toString(16)}`);
-      // consume a trailing SUB if present
       await io.readByte(500);
       break;
     }

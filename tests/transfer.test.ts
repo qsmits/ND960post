@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { sendProgram, receiveProgram, type SerialIO } from '../src/serial/transfer.js';
 import { CTRL, programFrames } from '../src/serial/blockwise.js';
+import { programLineStrings } from '../src/core/emit.js';
 import type { Program } from '../src/core/program.js';
 
 const PROG: Program = {
@@ -11,53 +12,59 @@ const PROG: Program = {
   ],
 };
 
-/** Fake DRO for the SEND path: responds to each written frame with bytes from
- *  a plan(writeIndex). The end marker (ETX SUB) gets no response. */
-class FakeReceiver implements SerialIO {
-  private q: number[] = [];
-  private writes = 0;
-  constructor(private plan: (i: number, frame: Uint8Array) => number[]) {}
-  async write(bytes: Uint8Array) {
-    if (bytes[0] === CTRL.ETX) return; // end marker
-    this.q.push(...this.plan(this.writes++, bytes));
-  }
-  async readByte(): Promise<number | null> {
-    return this.q.length ? this.q.shift()! : null;
-  }
+const ascii = (bytes: number[]) => String.fromCharCode(...bytes);
+
+/** Fake DRO in EXT read-in mode: feeds a scripted rx stream (XON first), records
+ *  everything written to it. */
+class FakeExtDro implements SerialIO {
+  written: number[] = [];
+  private rx: number[];
+  constructor(rxScript: number[]) { this.rx = [...rxScript]; }
+  async write(bytes: Uint8Array) { for (const b of bytes) this.written.push(b); }
+  async readByte(): Promise<number | null> { return this.rx.length ? this.rx.shift()! : null; }
 }
 
-describe('sendProgram (ACK-gated)', () => {
-  it('completes when the DRO ACKs every block', async () => {
-    const dro = new FakeReceiver(() => [CTRL.ACK]);
-    const r = await sendProgram(dro, PROG, { ackTimeoutMs: 200, retries: 1 });
+describe('sendProgram (EXT: plain text + XON/XOFF + ETX SUB)', () => {
+  it('streams the full table as plain CRLF text after XON and ends with ETX SUB', async () => {
+    const dro = new FakeExtDro([CTRL.XON]);
+    const r = await sendProgram(dro, PROG);
     expect(r.ok).toBe(true);
-    // header + BEGIN + 2 lines + END = 5 frames
-    expect(r.blocksSent).toBe(5);
+    expect(r.xonSeen).toBe(true);
+    // ends with ETX SUB
+    expect(dro.written.slice(-2)).toEqual([CTRL.ETX, CTRL.SUB]);
+    // body (minus terminator) is the padded 99-line table as CRLF lines
+    const body = ascii(dro.written.slice(0, -2));
+    expect(body.endsWith('\r\n')).toBe(true);
+    const lines = body.split('\r\n').slice(0, -1); // drop trailing empty
+    expect(lines).toEqual(programLineStrings(PROG, { pad: true }));
+    expect(lines[0]).toBe('0 BEGIN PGM 1 MM');
+    expect(lines).toContain('1  X+10.000 R0');
+    expect(lines.at(-1)).toBe('100 END PGM 1 MM');
+    // no blockwise control bytes in the body
+    expect(dro.written.slice(0, -2)).not.toContain(CTRL.STX);
+    expect(dro.written.slice(0, -2)).not.toContain(CTRL.ETB);
   });
 
-  it('resends a block on NAK then succeeds', async () => {
-    const dro = new FakeReceiver((i) => (i === 0 ? [CTRL.NAK] : [CTRL.ACK]));
-    const r = await sendProgram(dro, PROG, { ackTimeoutMs: 200, retries: 2 });
+  it('aborts cleanly if the DRO never sends XON (wrong mode / not armed)', async () => {
+    const dro = new FakeExtDro([]); // never sends XON
+    const r = await sendProgram(dro, PROG, { xonTimeoutMs: 40 });
+    expect(r.ok).toBe(false);
+    expect(r.xonSeen).toBe(false);
+    expect(r.error).toMatch(/XON/);
+    expect(dro.written.length).toBe(0);
+  });
+
+  it('honours an XOFF/XON pause mid-stream and still completes', async () => {
+    const dro = new FakeExtDro([CTRL.XON, CTRL.XOFF, CTRL.XON]);
+    const r = await sendProgram(dro, PROG, { maxPauseMs: 500 });
     expect(r.ok).toBe(true);
-  });
-
-  it('aborts when the DRO answers with measured-value text (not armed)', async () => {
-    const dro = new FakeReceiver(() => [0x58, 0x3d]); // 'X' '='
-    const r = await sendProgram(dro, PROG, { ackTimeoutMs: 200, retries: 1 });
-    expect(r.ok).toBe(false);
-    expect(r.error).toMatch(/not armed/);
-  });
-
-  it('aborts when the header gets no reply', async () => {
-    const dro = new FakeReceiver(() => []);
-    const r = await sendProgram(dro, PROG, { ackTimeoutMs: 60, retries: 1 });
-    expect(r.ok).toBe(false);
-    expect(r.error).toMatch(/header/);
+    const lines = ascii(dro.written.slice(0, -2)).split('\r\n').slice(0, -1);
+    expect(lines).toEqual(programLineStrings(PROG, { pad: true }));
   });
 });
 
-/** Fake DRO for the RECEIVE path: streams `frames` block-by-block, advancing to
- *  the next only after the receiver ACKs, then sends the end marker. */
+/** Fake DRO for the RECEIVE path: streams `frames` block-by-block, advancing only
+ *  after the receiver ACKs, then sends the end marker. */
 class FakeSender implements SerialIO {
   private q: number[] = [];
   private pending: Uint8Array[];
@@ -74,16 +81,13 @@ class FakeSender implements SerialIO {
   async write(bytes: Uint8Array) {
     for (const b of bytes) if (b === CTRL.ACK && this.awaitingAck) { this.awaitingAck = false; this.advance(); }
   }
-  async readByte(): Promise<number | null> {
-    return this.q.length ? this.q.shift()! : null;
-  }
+  async readByte(): Promise<number | null> { return this.q.length ? this.q.shift()! : null; }
 }
 
-describe('receiveProgram', () => {
+describe('receiveProgram (FE blockwise)', () => {
   it('reads a streamed program, ACKing each block, and decodes it', async () => {
     const f = programFrames(PROG);
-    const frames = [f.header, ...f.lines];
-    const dro = new FakeSender(frames, f.end);
+    const dro = new FakeSender([f.header, ...f.lines], f.end);
     const r = await receiveProgram(dro, { firstByteTimeoutMs: 500, idleTimeoutMs: 200 });
     expect(r.ok).toBe(true);
     expect(r.number).toBe(1);

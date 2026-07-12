@@ -180,14 +180,13 @@ program.command('read')
   });
 
 addPipelineOpts(program.command('write')
-  .description('EXPERIMENTAL: upload a program to the DRO (arm PGM→MOD→input first)')
+  .description('upload a program to the DRO over EXT mode (set DRO import protocol to EXT)')
   .argument('<dxf>', 'path to .dxf file')
   .requiredOption('--port <path>', 'serial device')
   .option('--baud <n>', 'baud rate', '9600')
   .option('--program-index <i>', 'which built program to upload (1-based)', '1')
-  .option('--pad', 'send the full 99-line table form')
   .option('--yes', 'skip the safety confirmation'))
-  .action(async (dxf: string, o: CliOpts & { port: string; baud: string; programIndex: string; pad?: boolean; yes?: boolean }) => {
+  .action(async (dxf: string, o: CliOpts & { port: string; baud: string; programIndex: string; yes?: boolean }) => {
     const doc = loadDxf(dxf);
     const p = plan(doc, planOptions(o));
     const idx = Number(o.programIndex) - 1;
@@ -195,16 +194,17 @@ addPipelineOpts(program.command('write')
     if (!prog) { console.error(`no program at index ${o.programIndex} (have ${p.programs.length})`); process.exitCode = 1; return; }
     if (!o.yes) {
       console.error(`About to upload program ${prog.number} (${prog.lines.length} lines) to the DRO on ${o.port}.`);
-      console.error('This OVERWRITES that program slot. Arm the DRO for read-in, then re-run with --yes.');
+      console.error('On the DRO: set the import protocol to EXT, then arm read-in (INGAVE AKTIEF).');
+      console.error('This OVERWRITES the DRO program. Re-run with --yes; the tool waits for the DRO\'s XON.');
       return;
     }
     const s = await openSerial(o.port, { baudRate: Number(o.baud) });
     try {
+      console.error('Waiting for the DRO XON — arm read-in (EXT) now if you haven\'t…');
       const r = await sendProgram(s.io, prog, {
-        pad: !!o.pad,
         onEvent: (e) => console.error(`  [${e.kind}] ${e.detail ?? ''}`),
       });
-      if (r.ok) console.error(`uploaded ${r.blocksSent} blocks. Verify on the DRO, then read back to confirm.`);
+      if (r.ok) console.error(`uploaded ${r.bytesSent} bytes. The DRO should have committed — verify (read back to confirm).`);
       else { console.error(`upload failed: ${r.error}`); process.exitCode = 1; }
     } finally { await s.close(); }
   });
