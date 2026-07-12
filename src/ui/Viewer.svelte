@@ -1,19 +1,24 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Hole } from '../core/holes.js';
-  import type { Entity } from '../dxf/types.js';
+  import type { Entity, Point } from '../dxf/types.js';
   import type { Contour } from '../core/milling.js';
+  import { bulgeArcPoints } from '../core/geometry.js';
 
   let {
     holes = [], onPickHole,
-    entities = [], contours = [], selectedContourId = null, onPickContour,
+    entities = [], contours = [], selectedContourIds = [], onPickContour,
+    edges = [], selectedLineIds = [], onPickEdge,
   }: {
     holes?: Hole[];
     onPickHole?: (id: string) => void;
     entities?: Entity[];
     contours?: Contour[];
-    selectedContourId?: string | null;
+    selectedContourIds?: string[];
     onPickContour?: (id: string) => void;
+    edges?: { id: string; a: Point; b: Point }[];
+    selectedLineIds?: string[];
+    onPickEdge?: (id: string) => void;
   } = $props();
 
   let svgEl: SVGSVGElement;
@@ -84,6 +89,22 @@
   });
   const origin = $derived(w2s(0, 0));
 
+  // Build an SVG path from vertices, honoring per-vertex bulge (arc to next vertex).
+  function vertsPath(vs: { x: number; y: number; bulge?: number }[], close: boolean): string {
+    if (!vs.length) return '';
+    const p0 = w2s(vs[0]!.x, vs[0]!.y);
+    let d = `M ${p0.x} ${p0.y}`;
+    const upto = close ? vs.length : vs.length - 1;
+    for (let i = 0; i < upto; i++) {
+      const a = vs[i]!, b = vs[(i + 1) % vs.length]!;
+      if (a.bulge) {
+        for (const p of bulgeArcPoints(a, b, a.bulge, 20)) { const s = w2s(p.x, p.y); d += ` L ${s.x} ${s.y}`; }
+      } else { const s = w2s(b.x, b.y); d += ` L ${s.x} ${s.y}`; }
+    }
+    if (close) d += ' Z';
+    return d;
+  }
+
   // Backdrop: faint DXF geometry (non-CIRCLE — circles render as holes).
   const backdrop = $derived.by(() => {
     const segs: string[] = [];
@@ -93,11 +114,7 @@
         segs.push(`M ${a.x} ${a.y} L ${b.x} ${b.y}`);
       } else if (e.type === 'LWPOLYLINE' || e.type === 'POLYLINE') {
         if (!e.vertices.length) continue;
-        const p0 = w2s(e.vertices[0]!.x, e.vertices[0]!.y);
-        let d = `M ${p0.x} ${p0.y}`;
-        for (const v of e.vertices.slice(1)) { const s = w2s(v.x, v.y); d += ` L ${s.x} ${s.y}`; }
-        if (e.closed) d += ' Z';
-        segs.push(d);
+        segs.push(vertsPath(e.vertices, e.closed));
       } else if (e.type === 'ARC') {
         // sampled polyline (cosmetic; square parts have no arcs)
         const steps = 24;
@@ -115,13 +132,7 @@
     return segs;
   });
 
-  const contourPaths = $derived(contours.map((c) => {
-    if (!c.verts.length) return { id: c.id, d: '' };
-    const p0 = w2s(c.verts[0]!.x, c.verts[0]!.y);
-    let d = `M ${p0.x} ${p0.y}`;
-    for (const v of c.verts.slice(1)) { const s = w2s(v.x, v.y); d += ` L ${s.x} ${s.y}`; }
-    return { id: c.id, d: d + ' Z' };
-  }));
+  const contourPaths = $derived(contours.map((c) => ({ id: c.id, d: vertsPath(c.verts, true) })));
 
   // Zoom (wheel) — imperative, non-passive so preventDefault sticks.
   onMount(() => {
@@ -162,12 +173,22 @@
     {/each}
     {#each contourPaths as c (c.id)}
       <path d={c.d} fill="none"
-            stroke={c.id === selectedContourId ? '#f0a020' : '#6a6f7a'}
-            stroke-width={c.id === selectedContourId ? 2.5 : 1.5}
+            stroke={selectedContourIds.includes(c.id) ? '#f0a020' : '#6a6f7a'}
+            stroke-width={selectedContourIds.includes(c.id) ? 2.5 : 1.5}
             style={onPickContour ? 'cursor:pointer' : ''}
             role={onPickContour ? 'button' : undefined}
             tabindex={onPickContour ? -1 : undefined}
             onclick={() => onPickContour?.(c.id)} />
+    {/each}
+    {#each edges as e (e.id)}
+      {@const a = w2s(e.a.x, e.a.y)}
+      {@const b = w2s(e.b.x, e.b.y)}
+      <line x1={a.x} y1={a.y} x2={b.x} y2={b.y}
+            stroke={selectedLineIds.includes(e.id) ? '#f0a020' : 'transparent'}
+            stroke-width={selectedLineIds.includes(e.id) ? 3 : 8}
+            style={onPickEdge ? 'cursor:crosshair' : ''}
+            role={onPickEdge ? 'button' : undefined} tabindex={onPickEdge ? -1 : undefined}
+            onclick={() => onPickEdge?.(e.id)} />
     {/each}
     <path d={orderPath} fill="none" stroke="#555" stroke-width="1" stroke-dasharray="4 3" />
     {#each screenHoles as h (h.id)}
