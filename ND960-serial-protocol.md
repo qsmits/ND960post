@@ -208,6 +208,19 @@ screw the connectors down, try a different USB-serial adapter, check the DRO's T
 - Header initiation is itself flaky (sometimes NAK→ACK, sometimes silent) — but that flakiness
   is now suspect too, given the intermittent link.
 
+### Input header is WRONG (2026-07-13): `Z1A` stored as a program STEP
+
+With a solid link and fresh DRO, uploads still choke ~3–4 blocks in, and the DRO screen shows
+**`Z1A` stored at STEP 1** (then `DATAFOUT` on navigation). So on INPUT the DRO files our
+`SOH Z1A` block's payload into the program as a step — it does NOT consume it as the
+transmission header the way it emits it on OUTPUT. Our input framing (the header) is wrong, and
+that garbage step is what invalidates the program. Sending NO header, though, makes the DRO
+ignore everything (stays `INGAVE AKTIEF`). So input needs a *different* start than the output
+`Z1A` header — unknown exactly what. This can't be reliably reverse-engineered by trial (each
+attempt corrupts the non-volatile program + wedges the interface). **Definitive fix: capture a
+known-good FE upload** (TNCserver via Wine) and copy the exact input framing. Note: leftover
+`Z1A` junk in a program survives power-cycle; clear via PGM "programma wissen".
+
 ### Plan once the link is solid (20/20 on probe_loop.py)
 
 Aggressive header sync (resend until ACK) + **patient content** (send once, long wait for a
