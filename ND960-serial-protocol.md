@@ -105,10 +105,21 @@ software flow control**. Recipe:
 4. Send the end marker **ETX SUB (0x03 0x1A)** → the DRO commits, leaves `INGAVE AKTIEF`, program
    loaded. Without this end marker the DRO waits indefinitely (accepts the data but never commits).
 
-No blockwise framing, no BCC, no per-block ACK. Direction/number: the DRO's EXT read-in just
-takes the streamed program; the number lives in the `BEGIN/END PGM <n>` lines. Working script:
-`send_ext_xon.py` (wait-for-XON → stream full table → `send_endmarker.py` sends `ETX SUB`; fold
-both into one for the tool). READ path stays blockwise/FE (unchanged, confirmed).
+No blockwise framing, no BCC, no per-block ACK.
+
+**Confirmed end-to-end by the tool itself** (`nd960post write`, serialport driver): uploaded a
+3-hole drilling program generated from a DXF; the DRO committed all 6 lines. Two gotchas learned:
+
+- **Program number must be 0.** The `BEGIN/END PGM <n>` number must match the DRO's active
+  program (its single store = 0). Program 1 → instant `FORMAATFOUT`. The tool forces upload
+  program number to 0.
+- **A `FORMAATFOUT` wedges the DRO's serial interface** — it stops sending XON on re-arm until a
+  **power cycle**. So after any failed upload, power-cycle the DRO before retrying.
+- **Timing:** send `ETX SUB` ~1.5 s after the last line (an immediate terminator → `FORMAATFOUT`);
+  the DRO needs a moment to finish ingesting. The tool waits `termDelayMs` (default 1500).
+
+Working scripts: `send_ext_xon.py` + `send_endmarker.py` (scratchpad). Tool: `src/serial/
+transfer.ts sendProgram`. READ path stays blockwise/FE (unchanged, confirmed).
 
 ### (historical) The long road here — earlier failed attempts, for context
 

@@ -188,7 +188,11 @@ addPipelineOpts(program.command('write')
   .option('--yes', 'skip the safety confirmation'))
   .action(async (dxf: string, o: CliOpts & { port: string; baud: string; programIndex: string; yes?: boolean }) => {
     const doc = loadDxf(dxf);
-    const p = plan(doc, planOptions(o));
+    // Upload targets the DRO's single program store — read-in expects the program
+    // number to match the DRO's active program (0). A mismatch gives FORMAATFOUT.
+    const wopts = planOptions(o);
+    wopts.build = { ...wopts.build, startNumber: 0 };
+    const p = plan(doc, wopts);
     const idx = Number(o.programIndex) - 1;
     const prog = p.programs[idx];
     if (!prog) { console.error(`no program at index ${o.programIndex} (have ${p.programs.length})`); process.exitCode = 1; return; }

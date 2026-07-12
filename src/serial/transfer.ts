@@ -32,6 +32,10 @@ export type SendOptions = {
   lineGapMs?: number;
   /** Max time to stay paused on an XOFF before giving up (default 15000 ms). */
   maxPauseMs?: number;
+  /** Delay after the last line before the ETX SUB terminator, ms (default 1500).
+   *  The DRO needs a moment to finish ingesting before the commit marker — an
+   *  immediate terminator triggers FORMAATFOUT. */
+  termDelayMs?: number;
   onEvent?: (e: TransferEvent) => void;
 };
 
@@ -108,7 +112,12 @@ export async function sendProgram(io: SerialIO, program: Program, opts: SendOpti
     if (opts.lineGapMs) await new Promise((r) => setTimeout(r, opts.lineGapMs));
   }
 
-  // 3. End marker → commit.
+  // 3. Let the DRO finish ingesting, then send the end marker → commit.
+  const termDelay = opts.termDelayMs ?? 1500;
+  if (termDelay) {
+    log('settle', `${termDelay}ms before terminator`);
+    await new Promise((r) => setTimeout(r, termDelay));
+  }
   await io.write(Uint8Array.from([CTRL.ETX, CTRL.SUB]));
   bytesSent += 2;
   log('end', 'ETX SUB');

@@ -27,7 +27,7 @@ class FakeExtDro implements SerialIO {
 describe('sendProgram (EXT: plain text + XON/XOFF + ETX SUB)', () => {
   it('streams the full table as plain CRLF text after XON and ends with ETX SUB', async () => {
     const dro = new FakeExtDro([CTRL.XON]);
-    const r = await sendProgram(dro, PROG);
+    const r = await sendProgram(dro, PROG, { termDelayMs: 0 });
     expect(r.ok).toBe(true);
     expect(r.xonSeen).toBe(true);
     // ends with ETX SUB
@@ -47,7 +47,7 @@ describe('sendProgram (EXT: plain text + XON/XOFF + ETX SUB)', () => {
 
   it('aborts cleanly if the DRO never sends XON (wrong mode / not armed)', async () => {
     const dro = new FakeExtDro([]); // never sends XON
-    const r = await sendProgram(dro, PROG, { xonTimeoutMs: 40 });
+    const r = await sendProgram(dro, PROG, { xonTimeoutMs: 40, termDelayMs: 0 });
     expect(r.ok).toBe(false);
     expect(r.xonSeen).toBe(false);
     expect(r.error).toMatch(/XON/);
@@ -56,7 +56,7 @@ describe('sendProgram (EXT: plain text + XON/XOFF + ETX SUB)', () => {
 
   it('honours an XOFF/XON pause mid-stream and still completes', async () => {
     const dro = new FakeExtDro([CTRL.XON, CTRL.XOFF, CTRL.XON]);
-    const r = await sendProgram(dro, PROG, { maxPauseMs: 500 });
+    const r = await sendProgram(dro, PROG, { maxPauseMs: 500, termDelayMs: 0 });
     expect(r.ok).toBe(true);
     const lines = ascii(dro.written.slice(0, -2)).split('\r\n').slice(0, -1);
     expect(lines).toEqual(programLineStrings(PROG, { pad: true }));
