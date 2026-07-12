@@ -2,8 +2,10 @@ import type { DxfDocument, Point } from '../dxf/types.js';
 import type { Comp, PositioningLine, Program, Units } from './program.js';
 import { MAX_LINES } from './program.js';
 
+/** A polyline vertex; `bulge` (tan ¼ included angle) makes the edge to the NEXT vertex an arc. */
+export type MillVertex = { x: number; y: number; bulge?: number };
 /** A closed contour to mill: ordered vertices, implicit close (last→first). */
-export type Contour = { id: string; verts: Point[]; closed: boolean };
+export type Contour = { id: string; verts: MillVertex[]; closed: boolean };
 
 /** Which side of the contour the cutter runs. `on-line` = no comp (R0). */
 export type MillSide = 'inside' | 'outside' | 'on-line';
@@ -29,7 +31,7 @@ export function detectContours(
   // 1. Closed polylines.
   for (const e of doc.entities) {
     if ((e.type === 'LWPOLYLINE' || e.type === 'POLYLINE') && e.closed && layerOk(e.layer) && e.vertices.length >= 3) {
-      contours.push({ id: `c${++n}`, verts: e.vertices.map((v) => ({ x: v.x, y: v.y })), closed: true });
+      contours.push({ id: `c${++n}`, verts: e.vertices.map((v) => ({ x: v.x, y: v.y, ...(v.bulge ? { bulge: v.bulge } : {}) })), closed: true });
     }
   }
 
@@ -63,7 +65,7 @@ export function detectContours(
 }
 
 /** Signed area (>0 ⇒ CCW). Used to derive true outward normals. */
-function signedArea(verts: Point[]): number {
+function signedArea(verts: { x: number; y: number }[]): number {
   let a = 0;
   for (let i = 0; i < verts.length; i++) {
     const p = verts[i]!, q = verts[(i + 1) % verts.length]!;
@@ -91,6 +93,9 @@ export type MillOptions = {
   startIndex?: number;
   /** `reverse` walks edges in the opposite order — reorders rows only. */
   direction?: 'forward' | 'reverse';
+  /** Optional Z plunge before, and retract after, the pocket's XY rows (comp null). */
+  plungeZ?: number;
+  retractZ?: number;
 };
 
 /**
@@ -113,6 +118,7 @@ export function contourToLines(
   const phys: Phys[] = [];
   for (let i = 0; i < n; i++) {
     const a = v[i]!, b = v[(i + 1) % n]!;
+    if (a.bulge) { phys.push({ skip: `arc (bulged) edge ${i}` }); continue; }
     const dx = b.x - a.x, dy = b.y - a.y;
     const horizontal = Math.abs(dy) <= TOL && Math.abs(dx) > TOL;
     const vertical = Math.abs(dx) <= TOL && Math.abs(dy) > TOL;
@@ -135,6 +141,10 @@ export function contourToLines(
     const p = phys[idx]!;
     if ('skip' in p) { warnings.push(`skipped non-axis-parallel ${p.skip}`); continue; }
     lines.push({ kind: 'pos', axis: p.axis, value: p.value, incremental: false, comp: p.comp });
+  }
+  if (lines.length > 0) {
+    if (opts.plungeZ != null) lines.unshift({ kind: 'pos', axis: 'Z', value: opts.plungeZ, incremental: false, comp: null });
+    if (opts.retractZ != null) lines.push({ kind: 'pos', axis: 'Z', value: opts.retractZ, incremental: false, comp: null });
   }
   return { lines, warnings };
 }

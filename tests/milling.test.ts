@@ -114,3 +114,25 @@ describe('millingSheet', () => {
     expect(sheet).toContain('Total moves: 4');
   });
 });
+
+import type { MillVertex } from '../src/core/milling.js';
+
+describe('contourToLines — bulge + Z', () => {
+  it('skips a bulged (arc) edge with a warning', () => {
+    // square where the bottom edge (vertex 0 -> 1) is an arc (bulge on vertex 0)
+    const c = { id: 'c', closed: true, verts: [
+      { x: 0, y: 0, bulge: 0.5 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 },
+    ] as MillVertex[] };
+    const { lines, warnings } = contourToLines(c, { side: 'inside' });
+    expect(warnings.some((w) => /arc|bulge/i.test(w))).toBe(true);
+    expect(lines).toHaveLength(3); // 3 straight edges emit, the bulged one is skipped
+  });
+
+  it('wraps a pocket with Z plunge and retract', () => {
+    const { lines } = contourToLines(SQUARE, { side: 'inside', plungeZ: -4, retractZ: 2 });
+    expect(lines[0]).toEqual({ kind: 'pos', axis: 'Z', value: -4, incremental: false, comp: null });
+    expect(lines[lines.length - 1]).toEqual({ kind: 'pos', axis: 'Z', value: 2, incremental: false, comp: null });
+    // 4 XY rows between the two Z rows
+    expect(lines.filter((l) => l.axis !== 'Z')).toHaveLength(4);
+  });
+});
