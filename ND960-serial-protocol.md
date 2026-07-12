@@ -185,6 +185,36 @@ with read-back verify, or (b) a Wine capture of TNCserver's FE upload for exact 
 Everything else (read, program format, BCC, ACK-gating shape, port config) is solid. `dis.txt`
 (full objdump) and the OCX are saved in the scratchpad.
 
+## ⚠️ Intermittent receive link (2026-07-13) — fix before more upload work
+
+A Ctrl-B receive-reliability loop (`probe_loop.py`, 20× STX in normal mode) went **0/20**
+one moment and **worked cleanly minutes earlier** (and during a `send_retry` run). The
+DRO→PC (receive) direction is **intermittent** — a marginal cable/connector/adapter contact,
+most likely on the DRO's TXD pin. This contaminated all of today's upload debugging: a "silent"
+block could mean the DRO rejected it OR that we never received its ACK/NAK. **Do not trust any
+upload result until `probe_loop.py` reports 20/20.** Fix: reseat/replace the serial cable,
+screw the connectors down, try a different USB-serial adapter, check the DRO's TXD pin.
+
+### What was learned while the link WAS up (still useful once it's solid)
+
+- `KONTROLESOMFOUT` = **checksum error**: the DRO validates our BCC on input. Streaming
+  (no ACK gate) makes blocks run together → constant checksum errors + a flood of NAK (0x15)
+  with periodic ESC (0x1B). **ACK-gating is mandatory.**
+- With ACK-gating over a good link: the DRO reliably ACKs the header (after a priming
+  NAK→resend), `BEGIN`, and ~2 content lines, then **chokes at ~block 4** — either a NAK+abort
+  (drops to normal mode) or goes silent while staying in read-in. Consistent choke point ⇒
+  likely a **small DRO receive buffer** (~3–4 short blocks) that goes busy writing to memory;
+  aggressive resends during that busy window disrupt it.
+- Header initiation is itself flaky (sometimes NAK→ACK, sometimes silent) — but that flakiness
+  is now suspect too, given the intermittent link.
+
+### Plan once the link is solid (20/20 on probe_loop.py)
+
+Aggressive header sync (resend until ACK) + **patient content** (send once, long wait for a
+late ACK, resend only on explicit NAK, never blindly during a busy window) — this is
+`send_patient2.py`. If block 4 ACKs after a long quiet wait, the small-buffer theory holds and
+the tool's uploader should pace by waiting for late ACKs rather than resending.
+
 ## Receiver reference
 
 Working active receiver: session scratchpad `recv_blockwise.py` (reads blocks, verifies BCC,
