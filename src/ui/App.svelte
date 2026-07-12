@@ -139,6 +139,7 @@
       <option value="corner">Bounding-box corner</option>
       <option value="hole">Pick a hole</option>
       <option value="point">Explicit point</option>
+      <option value="lines">Two-line intersection (probe corner)</option>
     </select>
     {#if app.datumKind === 'corner'}
       <label for="datumCorner">Corner</label>
@@ -165,6 +166,12 @@
         Click a hole in the viewer to set it as datum.
         {#if app.datumHoleId}(selected: {app.datumHoleId}){/if}
       </p>
+    {:else if app.datumKind === 'lines'}
+      <p class="hint">Click two edges in the viewer; zero lands at their intersection.
+        {#if app.datumLineIds.length}({app.datumLineIds.length}/2 picked){/if}</p>
+      {#if app.datumLineIds.length === 2 && !app.lineIntersectionPoint}
+        <p class="warn">Those edges are parallel — pick two non-parallel edges.</p>
+      {/if}
     {/if}
 
     {#if app.mode === 'mill'}
@@ -180,8 +187,12 @@
         <option value="forward">Forward</option>
         <option value="reverse">Reverse</option>
       </select>
-      <p class="hint">Click a contour in the viewer to pre-fill the rows.
-        {#if app.selectedContourId}(selected: {app.selectedContourId}){/if}</p>
+      <div class="row">
+        <div><label for="plungeZ">Plunge Z</label><input id="plungeZ" type="text" bind:value={app.plungeZ} placeholder="e.g. -4" /></div>
+        <div><label for="retractZ">Retract Z</label><input id="retractZ" type="text" bind:value={app.retractZ} placeholder="e.g. 2" /></div>
+      </div>
+      <p class="hint">Click contours in the viewer to add pockets (additive).
+        {#if app.selectedContourIds.length}({app.selectedContourIds.length} pocket(s)){/if}</p>
       {#each app.millWarnings as w}<p class="warn">{w}</p>{/each}
       <p class="hint">Set tool radius on the DRO. Verify R+/- with a test cut.</p>
 
@@ -208,6 +219,7 @@
         </tbody>
       </table>
       <button onclick={() => app.addMillLine()}>+ Add row</button>
+      <button onclick={() => app.clearMill()}>Clear all rows</button>
     {/if}
 
     {#if app.mode === 'drill'}
@@ -263,11 +275,14 @@
 
   <Viewer
     holes={app.mode === 'drill' ? (app.plan?.holes ?? []) : []}
-    onPickHole={app.mode === 'drill' ? (id) => app.pickDatumHole(id) : undefined}
+    onPickHole={app.mode === 'drill' && app.datumKind === 'hole' ? (id) => app.pickDatumHole(id) : undefined}
     entities={app.viewEntities}
     contours={app.mode === 'mill' ? app.viewContours : []}
-    selectedContourId={app.selectedContourId}
+    selectedContourIds={app.selectedContourIds}
     onPickContour={app.mode === 'mill' ? (id) => app.pickContour(id) : undefined}
+    edges={app.datumKind === 'lines' ? app.edges : []}
+    selectedLineIds={app.datumLineIds}
+    onPickEdge={app.datumKind === 'lines' ? (id) => app.pickDatumLine(id) : undefined}
   />
 
   <div class="output">
