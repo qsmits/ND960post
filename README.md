@@ -8,17 +8,14 @@ You draw (or export) a flat plate as a DXF, drop it in, pick which point becomes
 DRO zero, and get a numbered ND960 program: crank each axis to display-zero to
 reach each hole. The tool **emits and transfers**; it never moves the machine.
 
-> **Status:** early. The **read** path (pulling a program off the DRO) and the
-> **program format** are fully reverse-engineered and verified against a real
-> 3-axis ND960. The **write/upload** path is a **known limitation, not currently
-> working**: the DRO's read-in handshake is understood (it requests `SOH Z<n>E`),
-> and a lines-as-blocks reply gets `BEGIN` + data lines ACKed, but the transfer
-> reliably aborts a few blocks in and never commits — and Heidenhain's own
-> TNCserver didn't complete a load either. Cracking it needs a logic-analyzer
-> capture of a genuinely-working transfer (FE 401 floppy unit / older TNCremoNT).
-> See [`ND960-serial-protocol.md`](ND960-serial-protocol.md) for the full findings.
-> Use the tool for DXF → program files + drilling sheet + reading programs off the
-> DRO; key programs in by hand for now.
+> **Status:** early, but both serial directions now verified against a real
+> 3-axis ND960. **Reading** a program off the DRO uses the FE blockwise protocol
+> (fully reverse-engineered). **Writing** a program to the DRO works via **EXT
+> mode**: set the DRO's import protocol to `EXT`, arm read-in, and the tool
+> streams the program as plain CRLF Klartext with XON/XOFF flow control, closed
+> by an `ETX SUB` marker. (FE mode's blockwise handshake chokes the DRO's small
+> buffer — EXT is the working path.) See
+> [`ND960-serial-protocol.md`](ND960-serial-protocol.md) for the full protocol.
 
 A sibling of [agie-processor](../agie-processor); it reuses that project's DXF
 parser and conventions but targets manual-mill drilling rather than wire EDM.

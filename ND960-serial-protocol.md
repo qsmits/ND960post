@@ -80,10 +80,37 @@ Observations (some INFERRED, to confirm by capturing more variants):
   `100 END`; unused lines serialize as `STOP`. When we generate a program we likely emit
   BEGIN + our lines + STOP padding + END — confirm whether the DRO auto-pads a short upload.
 
-## WRITE PATH — UNRESOLVED after exhaustive attempts (2026-07-13). Read + generate ship.
+## ✅ WRITE PATH SOLVED (2026-07-13) — EXT mode, plain text + XON/XOFF + ETX SUB
 
-Final status after a very large number of hardware attempts (Wine+TNCserver capture + our own
-uploaders in every framing/pacing variation). **No approach commits a program to the DRO.**
+**Confirmed committing a program to the DRO on hardware.** The trick: use **EXT** mode, not FE.
+FE is the blockwise protocol (SOH/STX/ETB/BCC + Z<n>E request) that we fought for ages and that
+the DRO's small buffer chokes on. EXT is "standard data format" = **plain text with XON/XOFF
+software flow control**. Recipe:
+
+1. On the DRO: set the import/transfer protocol to **EXT** (not FE); arm read-in (`INGAVE AKTIEF`).
+2. The DRO sends **XON (0x11)** when armed = "ready, send data." (It sends this at the moment of
+   arming — you must be listening; start the sender before/as you arm.)
+3. Stream the program as **plain ASCII CRLF Klartext** — the FULL 99-line table, exactly:
+   ```
+   0 BEGIN PGM <n> MM\r\n
+   1  X+12.345 R0\r\n
+   2  Y+67.890 R0\r\n
+   3 STOP\r\n
+   … (lines 3..99 = STOP for empty slots)
+   99 STOP\r\n            (or a real line)
+   100 END PGM <n> MM\r\n
+   ```
+   Honor flow control: on **XOFF (0x13)** pause, on **XON (0x11)** resume. (In practice the DRO
+   kept up at 9600 without XOFF, but honor it — the small buffer is why FE choked.)
+4. Send the end marker **ETX SUB (0x03 0x1A)** → the DRO commits, leaves `INGAVE AKTIEF`, program
+   loaded. Without this end marker the DRO waits indefinitely (accepts the data but never commits).
+
+No blockwise framing, no BCC, no per-block ACK. Direction/number: the DRO's EXT read-in just
+takes the streamed program; the number lives in the `BEGIN/END PGM <n>` lines. Working script:
+`send_ext_xon.py` (wait-for-XON → stream full table → `send_endmarker.py` sends `ETX SUB`; fold
+both into one for the tool). READ path stays blockwise/FE (unchanged, confirmed).
+
+### (historical) The long road here — earlier failed attempts, for context
 
 Confirmed facts:
 - DRO read-in handshake: armed (`INGAVE AKTIEF`) → DRO sends request `SOH "Z<n>E" ETB BCC`
