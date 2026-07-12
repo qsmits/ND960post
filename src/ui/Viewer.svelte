@@ -1,8 +1,20 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Hole } from '../core/holes.js';
+  import type { Entity } from '../dxf/types.js';
+  import type { Contour } from '../core/milling.js';
 
-  let { holes = [], onPickHole }: { holes: Hole[]; onPickHole?: (id: string) => void } = $props();
+  let {
+    holes = [], onPickHole,
+    entities = [], contours = [], selectedContourId = null, onPickContour,
+  }: {
+    holes?: Hole[];
+    onPickHole?: (id: string) => void;
+    entities?: Entity[];
+    contours?: Contour[];
+    selectedContourId?: string | null;
+    onPickContour?: (id: string) => void;
+  } = $props();
 
   let svgEl: SVGSVGElement;
   let viewW = $state(800);
@@ -16,11 +28,24 @@
 
   const extent = $derived.by(() => {
     let minX = 0, minY = 0, maxX = 0, maxY = 0; // always include the datum origin
+    const inc = (x: number, y: number) => {
+      minX = Math.min(minX, x); minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+    };
     for (const h of holes) {
       const r = Math.max(h.dia / 2, 0.5);
-      minX = Math.min(minX, h.x - r); minY = Math.min(minY, h.y - r);
-      maxX = Math.max(maxX, h.x + r); maxY = Math.max(maxY, h.y + r);
+      inc(h.x - r, h.y - r); inc(h.x + r, h.y + r);
     }
+    // Include the DXF backdrop / contours so fit-to-view frames the part even
+    // in mill mode, where there are no holes.
+    for (const e of entities) {
+      if (e.type === 'LINE') { inc(e.start.x, e.start.y); inc(e.end.x, e.end.y); }
+      else if (e.type === 'ARC' || e.type === 'CIRCLE') {
+        inc(e.center.x - e.radius, e.center.y - e.radius);
+        inc(e.center.x + e.radius, e.center.y + e.radius);
+      } else { for (const v of e.vertices) inc(v.x, v.y); }
+    }
+    for (const c of contours) for (const v of c.verts) inc(v.x, v.y);
     return { minX, minY, maxX, maxY };
   });
 
@@ -59,6 +84,45 @@
   });
   const origin = $derived(w2s(0, 0));
 
+  // Backdrop: faint DXF geometry (non-CIRCLE — circles render as holes).
+  const backdrop = $derived.by(() => {
+    const segs: string[] = [];
+    for (const e of entities) {
+      if (e.type === 'LINE') {
+        const a = w2s(e.start.x, e.start.y), b = w2s(e.end.x, e.end.y);
+        segs.push(`M ${a.x} ${a.y} L ${b.x} ${b.y}`);
+      } else if (e.type === 'LWPOLYLINE' || e.type === 'POLYLINE') {
+        if (!e.vertices.length) continue;
+        const p0 = w2s(e.vertices[0]!.x, e.vertices[0]!.y);
+        let d = `M ${p0.x} ${p0.y}`;
+        for (const v of e.vertices.slice(1)) { const s = w2s(v.x, v.y); d += ` L ${s.x} ${s.y}`; }
+        if (e.closed) d += ' Z';
+        segs.push(d);
+      } else if (e.type === 'ARC') {
+        // sampled polyline (cosmetic; square parts have no arcs)
+        const steps = 24;
+        let sweep = e.endAngle - e.startAngle;
+        while (sweep < 0) sweep += Math.PI * 2;
+        let d = '';
+        for (let i = 0; i <= steps; i++) {
+          const ang = e.startAngle + (sweep * i) / steps;
+          const s = w2s(e.center.x + e.radius * Math.cos(ang), e.center.y + e.radius * Math.sin(ang));
+          d += (i === 0 ? 'M' : ' L') + ` ${s.x} ${s.y}`;
+        }
+        segs.push(d);
+      }
+    }
+    return segs;
+  });
+
+  const contourPaths = $derived(contours.map((c) => {
+    if (!c.verts.length) return { id: c.id, d: '' };
+    const p0 = w2s(c.verts[0]!.x, c.verts[0]!.y);
+    let d = `M ${p0.x} ${p0.y}`;
+    for (const v of c.verts.slice(1)) { const s = w2s(v.x, v.y); d += ` L ${s.x} ${s.y}`; }
+    return { id: c.id, d: d + ' Z' };
+  }));
+
   // Zoom (wheel) — imperative, non-passive so preventDefault sticks.
   onMount(() => {
     const handler = (e: WheelEvent) => {
@@ -93,6 +157,18 @@
 <div class="canvas-wrap" bind:clientWidth={viewW} bind:clientHeight={viewH}>
   <svg bind:this={svgEl} width={viewW} height={viewH}
        onpointerdown={onDown} onpointermove={onMove} onpointerup={onUp} onpointerleave={onUp}>
+    {#each backdrop as d}
+      <path {d} fill="none" stroke="#3a3d44" stroke-width="1" />
+    {/each}
+    {#each contourPaths as c (c.id)}
+      <path d={c.d} fill="none"
+            stroke={c.id === selectedContourId ? '#f0a020' : '#6a6f7a'}
+            stroke-width={c.id === selectedContourId ? 2.5 : 1.5}
+            style={onPickContour ? 'cursor:pointer' : ''}
+            role={onPickContour ? 'button' : undefined}
+            tabindex={onPickContour ? -1 : undefined}
+            onclick={() => onPickContour?.(c.id)} />
+    {/each}
     <path d={orderPath} fill="none" stroke="#555" stroke-width="1" stroke-dasharray="4 3" />
     {#each screenHoles as h (h.id)}
       <circle cx={h.cx} cy={h.cy} r={h.r} fill="none" stroke={h.color} stroke-width="1.5"
