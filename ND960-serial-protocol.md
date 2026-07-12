@@ -128,13 +128,40 @@ send only the real lines + `END`, and the DRO pads internally. A minimal-program
 timing / program-0 may be special). Transfers are transactional: no aborted attempt ever
 changed the stored program.
 
-### Open item (small, specific)
+### Open item: write stalls non-deterministically (timing/flow-control)
 
-Resolve the block-4 stall. Options, in order: (1) send only real lines + `END` (no STOP
-padding), END renumbered to line-after-last; (2) sniff a TNCremo/TNCserver FE upload to the
-ND960 for the exact input block sequence (terminators, header, any windowing); (3) targeted
-daytime experiments with read-back verify after each. Keep gated; test on a disposable program
-number. Everything else (read + program format + ACK-gating) is solved.
+Further ACK-gated tests (2026-07-13) show the stall point is **not fixed by content**: the full
+dump stalled at block 4, a minimal program (BEGIN + 2 lines + END, program 1, sent fast) stalled
+at block 2 — identical early bytes, different stall point. And a 250 ms post-ACK pacing delay made
+it *worse*: the DRO dropped out of read-in right after the header (answered `X=`). So:
+
+- The DRO ACKs the header (always NAK-then-resend-then-ACK) and a **variable** number of body
+  blocks, then goes **silent** (no ACK/NAK/XOFF) and ignores resends.
+- Sending too slow (≥250 ms gap) drops it out of read-in entirely.
+
+This is a fussy inter-block **timing / flow-control** detail, not a framing/content error, and it
+is not converging under black-box probing.
+
+### What the TNCremo binary tells us (static analysis, 2026-07-13)
+
+The FE/LSV-2 protocol engine is the ActiveX control **`lsv2ctl3.ocx`** (MFC, 32-bit x86).
+Extracted from `TNCremo.msi` with `msitools` (`msiextract`) — it is NOT in `Data1.cab`; it
+installs to `…/Common/Heidenhain Shared/`. Its KERNEL32 imports show the FE engine drives the
+port with the **full comm flow-control API**:
+
+- `CreateFileA`, `SetCommState` (DCB), `SetupComm`, `SetCommTimeouts`/`GetCommTimeouts`
+- `EscapeCommFunction` (DTR/RTS/XON/XOFF control), `GetCommModemStatus` (reads **CTS/DSR**)
+- `SetCommMask` + `WaitCommEvent` + `CreateEventA`/`SetEvent` → **overlapped, event-driven** I/O
+- `PurgeComm`, `ClearCommError`, `WriteFile`, `ReadFile`
+
+So Heidenhain's uploader does real flow control and modem-line handshaking. Our uploader is
+naive (polled `readByte`, fixed timeouts, ignores CTS/DSR, no overlapped events) — the likely
+root cause of the non-deterministic stalls. The exact DCB flags (fOutxCtsFlow / fRtsControl /
+fInX-fOutX for XON/XOFF) and the send-loop pacing were not extracted: radare2 pattern-search
+did not resolve the indirect import calls quickly. **Next tool to finish it: Ghidra** (readable
+C decompile of the send routine — locate the `SetCommState` caller and the WriteFile→ReadFile
+ACK loop), or a live Wine capture. The OCX is saved in the scratchpad for that. Everything else
+(read, program format, BCC, ACK-gating shape) is solid.
 
 ## Receiver reference
 
