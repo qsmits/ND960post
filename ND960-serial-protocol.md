@@ -156,12 +156,34 @@ port with the **full comm flow-control API**:
 
 So Heidenhain's uploader does real flow control and modem-line handshaking. Our uploader is
 naive (polled `readByte`, fixed timeouts, ignores CTS/DSR, no overlapped events) — the likely
-root cause of the non-deterministic stalls. The exact DCB flags (fOutxCtsFlow / fRtsControl /
-fInX-fOutX for XON/XOFF) and the send-loop pacing were not extracted: radare2 pattern-search
-did not resolve the indirect import calls quickly. **Next tool to finish it: Ghidra** (readable
-C decompile of the send routine — locate the `SetCommState` caller and the WriteFile→ReadFile
-ACK loop), or a live Wine capture. The OCX is saved in the scratchpad for that. Everything else
-(read, program format, BCC, ACK-gating shape) is solid.
+root cause of the non-deterministic stalls. The exact port configuration WAS extracted by disassembling the OCX with `objdump -d`
+(the comm-setup routine at `0x18021500–0x180218a2`):
+
+- **Open:** `CreateFileA(GENERIC_READ|WRITE, share=0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED)` —
+  the engine uses **overlapped (async) I/O**.
+- **Buffers:** `SetupComm(8184, 8184)`.
+- **DCB flags:** `fBinary=1`; **clears `fOutxCtsFlow`, `fOutxDsrFlow`, and `fOutX`** — i.e.
+  **no CTS/DSR hardware flow control and no OS-level XON/XOFF**. (Framing baud/7E2 set from a
+  table loop.)
+- **Modem lines:** `EscapeCommFunction(SETDTR=5)` then `(SETRTS=3)` — DTR and RTS asserted high.
+- **Timeouts:** `SetCommTimeouts{ReadInterval=0, ReadMult=0, ReadConst=500ms, WriteMult=0,
+  WriteConst=1000ms}` (one branch uses 200ms read const).
+- The send/receive loop (jump-table state machine at `0x18005c90`, dispatch `0x1800630c`,
+  indexed by the received control char 0x00–0x17) **handles DC1/XON and DC3/XOFF and ACK/NAK in
+  software** — matching the block/ACK protocol we reverse-engineered.
+
+**Conclusion: our uploader (`src/serial/transfer.ts` + `port.ts`) is already architecturally
+correct** — DTR/RTS high, no OS flow control, software ACK/NAK + XON/XOFF. The only differences
+are low-level I/O style (overlapped/event-driven vs our polled reads) and exact inter-block
+timing, neither confidently fixable without a live hardware test. A one-shot minimal upload
+(2026-07-13, robust header retry + 50 ms pacing) got **total header silence** across 6 retries —
+the DRO didn't respond, i.e. the initiation is not reliably reproducible black-box.
+
+**To finish (needs the DRO):** either (a) a live iteration session tuning header-init + pacing
+with read-back verify, or (b) a Wine capture of TNCserver's FE upload for exact timing, or
+(c) deeper decode of the send routine (WriteFile sites at 0x18016b44 / 0x180181b7 / 0x1801f4ed).
+Everything else (read, program format, BCC, ACK-gating shape, port config) is solid. `dis.txt`
+(full objdump) and the OCX are saved in the scratchpad.
 
 ## Receiver reference
 
