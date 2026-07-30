@@ -3,3 +3,6 @@ dist/
 *.log
 .DS_Store
 .superpowers/
+
+# Copyrighted Heidenhain vendor manuals — local reference only, not redistributable.
+resources/
