@@ -162,3 +162,7 @@ npm run build:web  # production GUI bundle → dist/
 - **Shared tool library** with the Fehlmann PICOMAX 55 CNC — map hole diameter →
   drill/tool number, interchangeable with the Fehlmann's Heidenhain `TOOL.T`.
 - Package the GUI (Electron / installable) for shop-floor use.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

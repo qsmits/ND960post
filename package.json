@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "Turn a 2D DXF hole pattern into a Heidenhain ND960 drilling program (distance-to-go) + printable sheet, with RS-232 read/write.",
   "author": "Quintin Smits",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "nd960post": "src/cli.ts"
